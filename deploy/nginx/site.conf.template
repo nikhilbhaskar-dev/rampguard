@@ -1,0 +1,124 @@
+# When the container starts, ${SITE_ADDRESS} and ${ACME_DIRECTORY} are replaced with their values.
+
+# Docker's own name server. It finds the other containers, and Let's Encrypt.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+acme_issuer letsencrypt {
+  uri ${ACME_DIRECTORY};
+  state_path /var/lib/nginx/acme;
+  accept_terms_of_service;
+  # Let's Encrypt gives IP addresses only 6-day certificates. Nginx renews them halfway through.
+  profile shortlived require;
+}
+
+# "resolve" looks the address up again after a new version replaces a container.
+upstream api {
+  zone api 64k;
+  server api:4000 resolve;
+}
+upstream shop {
+  zone shop 64k;
+  server shop:4100 resolve;
+}
+
+# Per visitor. The API has stricter limits of its own for logins and events.
+limit_req_zone $binary_remote_addr zone=requests:10m rate=20r/s;
+limit_conn_zone $binary_remote_addr zone=streams:10m;
+limit_req_status 429;
+limit_conn_status 429;
+
+proxy_http_version 1.1;
+# The apps run on this same server. If one does not answer quickly, it is down: fail fast.
+proxy_connect_timeout 3s;
+proxy_set_header Connection "";
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;
+# Replaces whatever the visitor sent, so nobody can fake an IP address to avoid the login limit.
+proxy_set_header X-Forwarded-For $remote_addr;
+
+add_header Strict-Transport-Security "max-age=2592000" always;
+add_header X-Content-Type-Options nosniff always;
+add_header Referrer-Policy strict-origin-when-cross-origin always;
+add_header Content-Security-Policy $content_policy always;
+
+# The dashboard may load only its own files, and no other site may show it inside a frame.
+map $server_port $content_policy {
+  443 "default-src 'self'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  default "frame-ancestors 'none'";
+}
+
+# Let's Encrypt checks port 80. Everybody else is sent to HTTPS.
+server {
+  listen 80;
+  location = /nginx-health {
+    access_log off;
+    default_type text/plain;
+    return 200 "ok\n";
+  }
+  location / {
+    return 301 https://${SITE_ADDRESS}$request_uri;
+  }
+}
+
+# https://<address>: dashboard and API, on one address so login cookies simply work.
+server {
+  listen 443 ssl;
+  http2 on;
+  acme_certificate letsencrypt ${SITE_ADDRESS};
+  ssl_certificate $acme_certificate;
+  ssl_certificate_key $acme_certificate_key;
+  ssl_certificate_cache max=2;
+
+  root /srv/dashboard;
+
+  # File names here contain a fingerprint of their content, so they never go out of date.
+  location /assets/ {
+    expires 1y;
+    try_files $uri =404;
+  }
+  # Any other path is a page inside the dashboard, which reads the address itself.
+  location / {
+    expires -1;
+    try_files $uri /index.html;
+  }
+
+  location /api/ {
+    limit_req zone=requests burst=40 nodelay;
+    proxy_pass http://api;
+  }
+  location /sdk/ {
+    limit_req zone=requests burst=40 nodelay;
+    proxy_pass http://api;
+  }
+  # Live updates: pass each one on at once, and keep quiet connections open.
+  location = /sdk/v1/stream {
+    limit_conn streams 20;
+    proxy_buffering off;
+    proxy_read_timeout 75s;
+    proxy_pass http://api;
+  }
+  # /health/ready is not public: calling it wakes the database.
+  location = /health/live {
+    access_log off;
+    proxy_pass http://api;
+  }
+}
+
+# https://<address>:8443: the shop. A second port keeps the two sites apart, even without a domain.
+server {
+  listen 8443 ssl;
+  http2 on;
+  acme_certificate letsencrypt ${SITE_ADDRESS};
+  ssl_certificate $acme_certificate;
+  ssl_certificate_key $acme_certificate_key;
+  ssl_certificate_cache max=2;
+
+  location / {
+    limit_req zone=requests burst=40 nodelay;
+    # Browsers send cookies to every port of an address. The shop must not see dashboard logins.
+    proxy_set_header Cookie "";
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_pass http://shop;
+  }
+}

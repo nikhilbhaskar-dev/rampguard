@@ -1,0 +1,91 @@
+# Production, on the server. Local development uses docker-compose.yml in the project root.
+# Values in ${...} come from deploy/.env. ":?" stops with a clear message if one is missing.
+name: rampguard
+
+x-defaults: &defaults
+  restart: unless-stopped # also starts everything again after the server reboots
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" } # at most 30 MB each, so logs never fill the disk
+
+x-api-settings: &api-settings
+  DATABASE_URL: ${DATABASE_URL:?}
+  PORT: "4000"
+  DASHBOARD_ORIGIN: https://${SITE_ADDRESS:?}
+  ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+  TRUST_PROXY_HOPS: "1"
+  EVENT_USER_SECRET: ${EVENT_USER_SECRET:?}
+
+services:
+  # The only container the internet can reach.
+  web:
+    <<: *defaults
+    image: ${IMAGE_PREFIX:?}-web:${IMAGE_TAG:-latest}
+    ports: ["80:80", "443:443", "8443:8443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?}
+      ACME_DIRECTORY: ${ACME_DIRECTORY:-https://acme-v02.api.letsencrypt.org/directory}
+    volumes:
+      - certificates:/var/lib/nginx/acme
+    depends_on:
+      api: { condition: service_healthy }
+      shop: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      start_interval: 1s
+
+  api:
+    <<: *defaults
+    image: ${IMAGE_PREFIX:?}-api:${IMAGE_TAG:-latest}
+    environment: *api-settings
+    # Does not use the database, so these checks do not keep Neon awake.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/health/live"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+
+  shop:
+    <<: *defaults
+    image: ${IMAGE_PREFIX:?}-shop:${IMAGE_TAG:-latest}
+    environment:
+      RAMPGUARD_API_URL: http://api:4000 # inside Docker's private network
+      RAMPGUARD_PUBLIC_API_URL: https://${SITE_ADDRESS:?}
+      DEMO_SERVER_KEY: ${DEMO_SERVER_KEY:?}
+      DEMO_BROWSER_KEY: ${DEMO_BROWSER_KEY:?}
+      DEMO_SHOP_PORT: "4100"
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4100/health/live"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 1s
+
+  # Run by hand: docker compose run --rm migrate
+  migrate:
+    image: ${IMAGE_PREFIX:?}-api:${IMAGE_TAG:-latest}
+    profiles: [tools]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?}
+    entrypoint: ["node", "dist/migrate-cli.js"]
+    command: ["up"]
+
+  # Run by hand: docker compose run --rm seed
+  seed:
+    image: ${IMAGE_PREFIX:?}-api:${IMAGE_TAG:-latest}
+    profiles: [tools]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:?}
+      DEMO_SERVER_KEY: ${DEMO_SERVER_KEY:?}
+      DEMO_BROWSER_KEY: ${DEMO_BROWSER_KEY:?}
+    entrypoint: ["node", "dist/seed-demo-cli.js"]
+
+volumes:
+  certificates:

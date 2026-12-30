@@ -1,0 +1,38 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-peacock: #0b5d5e;
+  --color-ink: #062f30;
+  --color-marigold: #f5b301;
+  --color-rani: #d6246e;
+  --color-steel: #dde5e8;
+  --color-steel-dark: #9fb0b5;
+  --font-display: 'Baloo 2 Variable', system-ui, sans-serif;
+  --font-body: 'Mukta', system-ui, sans-serif;
+}
+
+@layer base {
+  body {
+    @apply bg-steel font-body text-ink text-lg leading-relaxed;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-display;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-rani);
+    outline-offset: 3px;
+  }
+}
+
+.shopper {
+  cursor: pointer;
+  transition: fill 400ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

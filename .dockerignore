@@ -1,0 +1,12 @@
+# Everything here stays out of the Docker build, so secrets can never end up inside an image.
+**/.env
+**/.env.*
+.git
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+docs
+e2e
+deploy
+!deploy/nginx
+*.md
